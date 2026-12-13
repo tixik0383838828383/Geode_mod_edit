@@ -1,0 +1,78 @@
+name: Build mod from zip
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "**"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+          - name: Android32
+            os: ubuntu-latest
+            target: Android32
+          - name: Android64
+            os: ubuntu-latest
+            target: Android64
+
+    name: ${{ matrix.config.name }}
+    runs-on: ${{ matrix.config.os }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Unpack the zip with the mod sources
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path . -Filter *.zip -File | Select-Object -First 1
+          if (-not $zip) { throw "No .zip file found in the repository root" }
+          Write-Host "Using $($zip.Name)"
+          Remove-Item -Recurse -Force _unz -ErrorAction SilentlyContinue
+          Expand-Archive -Path $zip.FullName -DestinationPath _unz -Force
+          $mod = Get-ChildItem -Path _unz -Recurse -Filter mod.json |
+                 Where-Object { $_.FullName -notmatch '__MACOSX' } | Select-Object -First 1
+          if (-not $mod) { throw "mod.json not found inside the zip" }
+          Copy-Item -Path (Join-Path $mod.DirectoryName '*') -Destination . -Recurse -Force
+          Get-ChildItem
+
+      - name: Build the mod
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          combine: true
+          target: ${{ matrix.config.target }}
+
+  package:
+    name: Package builds
+    runs-on: ubuntu-latest
+    needs: ["build"]
+
+    steps:
+      - uses: geode-sdk/build-geode-mod/combine@main
+        id: build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Build Output
+          path: ${{ steps.build.outputs.build-output }}
+
+      - name: Publish a release (easy download from a phone)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OUT="${{ steps.build.outputs.build-output }}"
+          if [ -d "$OUT" ]; then FILES=$(find "$OUT" -name '*.geode'); else FILES="$OUT"; fi
+          gh release create "build-${{ github.run_number }}" $FILES \
+            --repo "${{ github.repository }}" \
+            --title "Build ${{ github.run_number }}" \
+            --notes "Automatically built from the zip in the repository."
